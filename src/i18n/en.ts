@@ -253,6 +253,11 @@ const en = {
       name: 'API Key',
       desc: 'Send "密钥" to the "笔记同步助手" WeChat service account to get your key.',
       placeholder: 'Enter your API key',
+      syncNow: 'Sync now',
+      syncing: 'Syncing…',
+      synced: 'Sync complete. Processed {count} article(s).',
+      failed: 'Sync failed. Please try again later.',
+      unverified: 'Could not verify your key. Check your connection and try again.',
     },
     help: {
       name: 'Help & resources',

@@ -408,6 +408,24 @@ VIP Status Display
 .notehelper-api-key-status[data-state="valid"] { color: var(--text-success); }
 .notehelper-api-key-status[data-state="format"] { color: var(--text-warning); }
 .notehelper-api-key-status { margin-top: 6px; }
+.notehelper-sync-result { color: var(--text-success); }
+.notehelper-sync-result.is-error { color: var(--text-error); }
+
+/* 窄屏沿用设置页分行规则，密钥和操作按钮在控件行内并排。 */
+.notehelper-settings .notehelper-api-key-row .setting-item-control {
+	min-width: 0;
+	flex-wrap: nowrap;
+}
+.notehelper-settings .notehelper-api-key-row [data-key-input] {
+	min-width: 0;
+	flex: 1 1 auto;
+}
+/* 旧版窄窗对按钮强制 width: 100%，用内容宽度作为 flex 基准。 */
+.notehelper-settings .notehelper-api-key-row .setting-item-control button {
+	flex: 0 0 max-content;
+	min-width: 0;
+	max-width: 50%;
+}
 .notehelper-presets .setting-item-control { flex-wrap: wrap; }
 .notehelper-settings [data-path-key] .setting-item-control { min-width: 0; }
 .notehelper-settings [data-path-key] input { min-width: 70px; width: 100%; }

@@ -221,6 +221,35 @@ test('unload flushes pending attachment state after disposing the worker', () =>
   expect(disposeAttachments.mock.invocationCallOrder[0]).toBeLessThan(flushAttachments.mock.invocationCallOrder[0])
 })
 
+test('设置页重建时读取当前同步锁，其他入口被拒绝时不提前解锁', async () => {
+  const { plugin, release } = harness()
+  const initial = jest.fn(), rebuilt = jest.fn()
+  plugin.watchSyncState(initial)
+  const first = plugin.fetchOmnivore(false)
+  plugin.watchSyncState(rebuilt)
+  expect(await plugin.fetchOmnivore()).toEqual({ status: 'busy' })
+  expect(await first).toEqual({ status: 'success', count: 0 })
+  expect(initial.mock.calls).toEqual([[false], [true]])
+  expect(rebuilt.mock.calls).toEqual([[true], [false]])
+  plugin.watchSyncState()
+  plugin.settings.apiKey = ''
+  expect(await plugin.fetchOmnivore()).toEqual({ status: 'empty' })
+  expect(getItems).toHaveBeenCalledTimes(1)
+  release()
+})
+
+test.each([[401, 'invalid'], [503, 'error']])('手动同步捕获 HTTP %i 后仍返回明确失败状态并释放锁', async (status, expected) => {
+  const { plugin, release } = harness()
+  plugin.prefetchVipStatusForReminder = async () => null
+  const state = jest.fn()
+  plugin.watchSyncState(state)
+  ;(getItems as jest.Mock).mockRejectedValueOnce({ status })
+  expect(await plugin.fetchOmnivore()).toEqual({ status: expected })
+  expect(state.mock.calls).toEqual([[false], [true], [false]])
+  expect(plugin.syncing).toBe(false)
+  release()
+})
+
 test('R8: sync finishes and accepts a second fetch while localization is still in flight', async () => {
   const { plugin, release } = harness()
   let finished = false

@@ -247,6 +247,11 @@ const zh: Dict = {
       name: '密钥',
       desc: '发送「密钥」给笔记同步助手公众号（服务号）获取密钥',
       placeholder: '输入您的密钥',
+      syncNow: '立即同步',
+      syncing: '同步中…',
+      synced: '同步完成，共处理 {count} 篇文章',
+      failed: '同步失败，请稍后重试',
+      unverified: '暂时无法确认密钥是否有效，请检查网络后重试',
     },
     help: {
       name: '帮助与资源',

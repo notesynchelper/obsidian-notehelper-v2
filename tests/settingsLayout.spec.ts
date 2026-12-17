@@ -19,7 +19,10 @@ const fixture = `<!doctype html><meta charset="utf-8"><style>
   textarea { overflow-y: auto }
   @container (max-width: 400px) {
     .setting-item:not(.mod-toggle) { flex-direction: column; align-items: flex-start }
-    .setting-item-control, .setting-item-control button { width: 100% }
+    .setting-item-control { width: 100% }
+    .setting-item:not(.mod-toggle):not(.setting-item-heading) .setting-item-control button:not(.clickable-icon) {
+      width: 100%; max-width: 100%;
+    }
   }
 </style><style>${readFileSync(join(__dirname, '../styles.css'), 'utf8')}</style>
 <section class="notehelper-settings">
@@ -31,6 +34,10 @@ const fixture = `<!doctype html><meta charset="utf-8"><style>
   </div>
   <div class="setting-item"><div class="setting-item-info">文章模板</div>
     <div class="setting-item-control"><textarea rows="2" cols="30">${'content\n'.repeat(30)}</textarea></div>
+  </div>
+  <div class="setting-item notehelper-api-key-row">
+    <div class="setting-item-info">密钥</div>
+    <div class="setting-item-control"><input data-key-input="true"><button>立即同步</button></div>
   </div>
   <div class="setting-item mod-toggle"></div>
   <div class="setting-item">
@@ -52,7 +59,11 @@ const fixture = `<!doctype html><meta charset="utf-8"><style>
     tab.style.width = width + 'px'
     const input = tab.querySelector('input').getBoundingClientRect()
     const button = tab.querySelector('button').getBoundingClientRect()
+    const key = tab.querySelector('[data-key-input]').getBoundingClientRect()
+    const sync = tab.querySelector('.notehelper-api-key-row button').getBoundingClientRect()
     return {
+      keyWidth: key.width,
+      syncRight: sync.left > key.right && sync.top < key.bottom && sync.bottom > key.top,
       overflow: tab.scrollWidth - tab.clientWidth,
       measured: tab.querySelector('select').offsetWidth,
       separate: button.top >= input.bottom,
@@ -67,7 +78,8 @@ const layout = chrome ? describe : describe.skip
 layout('设置页布局（需 Chrome）', () => {
   let result: {
     idle: string, edit: string, blur: string, mobile: string, outside: string
-    layout: { overflow: number, measured: number, separate: boolean, toggle: string, template: string }[]
+    layout: { overflow: number, measured: number, separate: boolean, toggle: string, template: string,
+      keyWidth: number, syncRight: boolean }[]
   }
   beforeAll(() => {
     const dir = mkdtempSync(join(tmpdir(), 'notehelper-layout-'))
@@ -93,6 +105,13 @@ layout('设置页布局（需 Chrome）', () => {
       expect(row).toMatchObject({ separate: true, toggle: 'row', template: 'column' })
     }
     expect(result.layout[3]).toMatchObject({ separate: false, template: 'row' })
+  })
+
+  test('宽窄屏的立即同步按钮都在密钥右侧，输入框至少保留 110px', () => {
+    for (const row of result.layout) {
+      expect(row.syncRight).toBe(true)
+      expect(row.keyWidth).toBeGreaterThanOrEqual(110)
+    }
   })
 
   test('长变量和隐藏的下拉测宽副本不产生横向滚动，测量宽度保持不变', () => {

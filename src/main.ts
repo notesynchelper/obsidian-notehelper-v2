@@ -93,11 +93,16 @@ import { collectMarkdownFiles } from './common/relocalizeFolder'
 /** 会员状态查询的总预算（从预取开始算）；超时就本轮不提醒，不拖慢「同步完成」提示 */
 const RENEWAL_LOOKUP_TIMEOUT_MS = 3000
 
+export type SyncResult =
+  | { status: 'success'; count: number }
+  | { status: 'busy' | 'empty' | 'invalid' | 'error' }
+
 export default class OmnivorePlugin extends Plugin {
   settings: OmnivoreSettings
   private refreshTimeout: number | null = null
   private localizationRetryScheduler: LocalizationRetryScheduler | null = null
   private attachmentLocalizerInitPromise: Promise<void> | null = null
+  private syncStateListener?: (busy: boolean) => void
   private backgroundLocalizationPromise: Promise<void> | null = null
   private backgroundLocalizationRequested = false
   private backgroundLocalizationManual = false
@@ -1422,7 +1427,22 @@ export default class OmnivorePlugin extends Plugin {
 
   latestPathPreviewItem?: Item
 
-  async fetchOmnivore(manualSync = true) {
+  // 只保留当前设置页的回调，重绘时立即反映命令、侧栏或定时任务的同步状态。
+  watchSyncState(listener?: (busy: boolean) => void): void {
+    this.syncStateListener = listener
+    listener?.(this.syncing)
+  }
+
+  private setSyncing(busy: boolean): void {
+    this.syncing = busy
+    try {
+      this.syncStateListener?.(busy)
+    } catch (error) {
+      logError('更新设置页按钮失败', error)
+    }
+  }
+
+  async fetchOmnivore(manualSync = true): Promise<SyncResult> {
     const cleanKey = normalizeApiKey(this.settings.apiKey)
     if (cleanKey !== this.settings.apiKey) {
       this.settings.apiKey = cleanKey
@@ -1489,12 +1509,12 @@ export default class OmnivorePlugin extends Plugin {
       if (manualSync) {
         new Notice('🐢 正在同步中...')
       }
-      return
+      return { status: 'busy' }
     }
 
     if (!apiKey) {
       new Notice('API 密钥未填写，请前往「笔记同步助手」公众号获取', 10000)
-      return
+      return { status: 'empty' }
     }
 
     const noticeManager = new SyncNoticeManager()
@@ -1529,7 +1549,7 @@ export default class OmnivorePlugin extends Plugin {
         })
     }
 
-    this.syncing = true
+    this.setSyncing(true)
 
     // 看门狗：防止网络挂起导致 syncing 永远为 true，阻断所有后续同步
     const SYNC_TIMEOUT_MS = 5 * 60 * 1000
@@ -1545,6 +1565,7 @@ export default class OmnivorePlugin extends Plugin {
     // 阅后即焚：本轮删除候选，留到 finally 之后（移出 watchdog）再执行
     let burnRecordsToDelete: BurnDeleteRecord[] = []
     let localizationFiles: TFile[] = []
+    let result: SyncResult
 
     try {
       log(`笔记同步助手开始同步，自: '${syncAt}'`)
@@ -2008,14 +2029,16 @@ export default class OmnivorePlugin extends Plugin {
       if (burnActive) {
         burnRecordsToDelete = syncContext.burnTracker.getDeleteRecords()
       }
+      result = { status: 'success', count: successCount }
     } catch (e) {
+      result = { status: (e as { status?: number })?.status === 401 ? 'invalid' : 'error' }
       if (manualSync) {
         noticeManager.showError(e)
       }
       logError(e)
     } finally {
       window.clearTimeout(syncWatchdog)
-      this.syncing = false
+      this.setSyncing(false)
 
       // 确保在任何情况下都刷新文件浏览器
       try {
@@ -2037,6 +2060,7 @@ export default class OmnivorePlugin extends Plugin {
       await this.saveSettings(true)
     }
     this.startBackgroundLocalization(localizationFiles, manualSync, burnActive)
+    return result
   }
 
   /**

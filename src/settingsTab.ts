@@ -12,6 +12,7 @@ import OmnivorePlugin from './main'
 import { addPathControls } from './settings/path-controls'
 import { addTemplateVariableButton } from './settings/variable-controls'
 import { normalizeApiKey, checkApiKeyFormat } from './settings/apiKeyValidation'
+import { bindSyncNowButton } from './settings/syncNowButton'
 import { PRESETS, PresetId, applyPreset, normalizeSingleFileNameInput, presetWarningKey } from './settings/presets'
 import { standaloneMessageItem } from './settings/template'
 import {
@@ -81,6 +82,7 @@ export class OmnivoreSettingTab extends PluginSettingTab {
   private vipStatusReqSeq = 0
 
   private keyTimer?: number
+  private verifyCurrentKey?: () => Promise<void>
   private keySequence = 0
   private keyCache = new Map<string, ApiKeyVerification>()
   private pathDisposers: (() => void)[] = []
@@ -132,6 +134,7 @@ export class OmnivoreSettingTab extends PluginSettingTab {
   }
   private queueKeyValidation(value: string, status: HTMLElement): void {
     window.clearTimeout(this.keyTimer)
+    this.verifyCurrentKey = undefined
     this.vipStatusReqSeq++
     const sequence = ++this.keySequence
     // 验证中保留旧的会员信息（灰显），只有确认无效才清掉
@@ -146,8 +149,8 @@ export class OmnivoreSettingTab extends PluginSettingTab {
     const hint = checkApiKeyFormat(value)
     status.setText(hint ? t(`apiKeyStatus.${hint}`) : t('apiKeyStatus.pending'))
     status.dataset.state = hint ? 'format' : 'pending'
+    const cacheKey = this.plugin.settings.endpoint + ':' + value
     const verify = async () => {
-      const cacheKey = this.plugin.settings.endpoint + ':' + value
       const result = this.keyCache.get(cacheKey) || await verifyApiKey(value, this.plugin.settings.endpoint)
       if (sequence !== this.keySequence || !status.isConnected) return
       status.dataset.state = result.status
@@ -160,9 +163,16 @@ export class OmnivoreSettingTab extends PluginSettingTab {
       }
       if (result.status === 'valid') void this.updateVipStatus()
       if (result.status === 'invalid') this.clearVipStatus()
-      if (result.status === 'network') this.keyTimer = window.setTimeout(() => { void verify() }, 10000)
+      if (result.status === 'network') this.keyTimer = window.setTimeout(() => { void run() }, 10000)
     }
-    this.keyTimer = window.setTimeout(() => { void verify() }, 600)
+    // 非标准密钥也可能有效。点击时可提前执行本次校验，复用已发出的请求。
+    let pending: Promise<void> | undefined
+    const run = () => {
+      window.clearTimeout(this.keyTimer)
+      return pending ??= verify().finally(() => { pending = undefined })
+    }
+    this.verifyCurrentKey = run
+    this.keyTimer = window.setTimeout(() => { void run() }, 600)
   }
 
   private clearVipStatus(): void {
@@ -438,6 +448,8 @@ export class OmnivoreSettingTab extends PluginSettingTab {
     this.pathDisposers.forEach(dispose => dispose())
     this.pathDisposers = []
     window.clearTimeout(this.keyTimer)
+    this.verifyCurrentKey = undefined
+    this.plugin.watchSyncState()
     this.keySequence++
     this.keyCache.clear()
     this.undoNotices.forEach(n => n.hide())
@@ -537,19 +549,35 @@ export class OmnivoreSettingTab extends PluginSettingTab {
       this.plugin.settings.apiKey = normalizeApiKey(this.plugin.settings.apiKey)
       void this.plugin.saveSettings(true)
     }
+    apiRow.settingEl.addClass('notehelper-api-key-row')
     const keyStatus = apiRow.descEl.createDiv({ cls: 'notehelper-api-key-status' })
+    const feedback = apiRow.descEl.createDiv({ cls: 'notehelper-sync-result', attr: { role: 'status' } })
+    let keyInput!: HTMLInputElement
     apiRow.addText(text => {
+      keyInput = text.inputEl
       text.setPlaceholder(t('settings.apiKey.placeholder')).setValue(normalizeApiKey(this.plugin.settings.apiKey))
         .onChange(async value => {
           const clean = normalizeApiKey(value)
           if (clean !== value) { text.setValue(clean); text.inputEl.setSelectionRange(clean.length, clean.length) }
           this.plugin.settings.apiKey = clean
+          feedback.empty()
           this.queueKeyValidation(clean, keyStatus)
           await this.plugin.saveSettings(true)
         })
       text.inputEl.dataset.keyInput = 'true'
       this.queueKeyValidation(text.getValue(), keyStatus)
     })
+    apiRow.addButton(button => bindSyncNowButton({
+      button, plugin: this.plugin, keyInput, feedback,
+      cached: key => this.keyCache.get(this.plugin.settings.endpoint + ':' + key),
+      verify: () => this.verifyCurrentKey?.(),
+      onInvalid: key => {
+        // 同步返回的 401 优先于旧缓存和在途校验。
+        this.keyCache.set(this.plugin.settings.endpoint + ':' + key, { status: 'invalid' })
+        this.queueKeyValidation(key, keyStatus)
+        void this.verifyCurrentKey?.()
+      },
+    }))
 
     // ============ 1. VIP中心（默认展开） ============
     const vipBody = this.createSection(
