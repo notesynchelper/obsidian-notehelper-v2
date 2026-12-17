@@ -15,6 +15,7 @@ import { getItems, deleteArticleById, fetchVipStatus, type VipStatus } from './a
 import { log, logError, Logger } from './logger'
 import { DEFAULT_SETTINGS, DeviceAutoSyncConfig, ImageMode, MIN_AUTO_SYNC_FREQUENCY, MergeMode, OLD_DEFAULT_FRONT_MATTER_TEMPLATE, PREV_DEFAULT_FRONT_MATTER_TEMPLATE, OmnivoreSettings, PendingBurnDelete, PluginLanguage, migrateDiaryLinkTemplate } from './settings'
 import { normalizeRetiredQuerySettings } from './settings/queryNormalize'
+import { loadDeviceId } from './settings/deviceId'
 import { setForcedLang, t, tf } from './i18n'
 import {
   getDeviceAutoSync,
@@ -108,7 +109,10 @@ export default class OmnivorePlugin extends Plugin {
   private backgroundLocalizationManual = false
   private backgroundLocalizationBurnRequested = false
   private pendingLocalizationFiles = new Set<TFile>()
-  private localizationDisposed = false
+  private disposed = false
+  private startupSyncTimer?: number
+  private featureTimer?: number
+  private versionChanged = false
   private firstSyncNoticeTimeout: number | null = null
   private syncing: boolean = false
   // 日记链接模板本次启动是否由旧「双链前缀」推导而来：加载时只改内存，落盘交给 processSettingsCompatibility
@@ -151,25 +155,10 @@ export default class OmnivorePlugin extends Plugin {
     }
   }
 
-  /**
-   * 获取当前设备的唯一标识
-   * 使用 localStorage 持久化（不跨设备同步，每台设备独有）
-   */
+  // 同一实例始终使用同一设备 ID，即使宿主禁用了存储。
+  private deviceId: string
   public getDeviceId(): string {
-    const STORAGE_KEY = 'notehelper-device-id'
-    try {
-      let id = window.localStorage.getItem(STORAGE_KEY)
-      if (!id) {
-        const platform = Platform.isMobile ? 'mobile' : 'desktop'
-        id = `${platform}-${Date.now().toString(36)}-${Math.random().toString(36).substring(2, 6)}`
-        window.localStorage.setItem(STORAGE_KEY, id)
-        log(`🆔 生成新设备ID: ${id}`)
-      }
-      return id
-    } catch {
-      // localStorage 不可用时生成临时 ID
-      return `tmp-${Math.random().toString(36).substring(2, 8)}`
-    }
+    return this.deviceId
   }
 
   /**
@@ -233,12 +222,18 @@ export default class OmnivorePlugin extends Plugin {
     return result.changed
   }
 
-  async onload() {
-    // 🚀 优化启动速度：延迟非关键操作
-    log('🚀 笔记同步助手启动中...')
+  onload(): void {
+    // Obsidian 串行等待插件 onload。立即开始读配置，但不要让慢盘阻塞后续插件和布局。
+    // 命令、菜单、设置页和自动同步都在同一份配置读取/恢复完成后才开放。
+    void this.initializePlugin().catch(error => {
+      logError('笔记同步助手初始化失败:', error)
+      if (!this.disposed) new Notice('笔记同步助手初始化失败，请检查配置后重新启用插件。')
+    })
+  }
 
-    // 关键操作：立即加载基本设置
+  private async initializePlugin(): Promise<void> {
     await this.loadEssentialSettings()
+    if (this.disposed) return
 
     // A move changes the local address, not the cloud article/version. Keep
     // the same record identity so an in-flight successful delete can settle
@@ -265,165 +260,100 @@ export default class OmnivorePlugin extends Plugin {
     // 注册核心组件
     this.registerCoreComponents()
 
-    // 🚀 延迟非关键操作到启动完成后再执行
+    // 慢盘时布局可能已经就绪，onLayoutReady 此时会立即执行。两个顺序都只调度一次。
     this.app.workspace.onLayoutReady(() => {
-      // 延迟3秒后执行非关键初始化（优化启动速度）
-      window.setTimeout(() => {
-        void this.initializeNonCriticalFeatures()
+      if (this.disposed) return
+      if (this.getEffectiveAutoSync().syncOnStart) {
+        this.startupSyncTimer = window.setTimeout(() => {
+          if (this.disposed || !this.settings.apiKey || !this.getEffectiveAutoSync().syncOnStart) return
+          void this.fetchOmnivore(false).then(() => {
+            if (!this.disposed) this.refreshFileExplorer()
+          }).catch(error => logError('启动同步失败:', error))
+        }, 2000)
+      }
+      this.featureTimer = window.setTimeout(() => {
+        if (!this.disposed) void this.initializeNonCriticalFeatures()
       }, 3000)
+      this.scheduleSync()
     })
   }
 
-  /**
-   * 🚀 快速加载基本设置（不执行配置迁移，避免阻塞启动）
-   */
   private async loadEssentialSettings(): Promise<void> {
-    try {
-      // 1. 加载主配置
-      const loadedData = await this.loadData() as Partial<OmnivoreSettings> | null
-
-      // 🆕 检测数据是否损坏（文件过大超过 100KB）
-      const dataSize = loadedData ? JSON.stringify(loadedData).length : 0
-      const MAX_ALLOWED_SIZE = 100 * 1024  // 100KB
-      const isCorrupted = dataSize > MAX_ALLOWED_SIZE
-
-      if (isCorrupted) {
-        log(`⚠️ 检测到损坏的配置文件 (${(dataSize / 1024 / 1024).toFixed(2)} MB > 100KB)，尝试从外部备份恢复...`)
-
-        // 🔧 改进：先尝试从外部备份恢复关键配置，而不是直接清空
-        try {
-          // 从损坏的数据中提取核心配置（不包括备份字段）
-          const coreSettings: Partial<OmnivoreSettings> = {}
-          const keysToPreserve = ['apiKey', 'syncAt', 'folder', 'filename', 'customQuery', 'endpoint']
-          for (const key of keysToPreserve) {
-            if (loadedData && key in loadedData) {
-              (coreSettings as Record<string, unknown>)[key] = (loadedData as Record<string, unknown>)[key]
-            }
-          }
-
-          // 合并默认配置和提取的核心配置
-          this.settings = { ...DEFAULT_SETTINGS, ...coreSettings }
-          // 删除可能残留的备份字段
-          delete (this.settings as unknown as Record<string, unknown>)['config-backup']
-
-          // 保存清理后的配置（不包含备份，备份会在后续由 configMigrationManager 重新生成）
-          const cleanSettings = { ...this.settings }
-          delete (cleanSettings as unknown as Record<string, unknown>)['config-backup']
-          await this.saveData(cleanSettings)
-
-          new Notice(
-            `检测到配置文件异常，已自动修复。您的核心配置已保留。`,
-            8000
-          )
-          log('✅ 配置文件修复完成，核心配置已保留')
-        } catch (error) {
-          logError('修复损坏的配置文件失败，使用默认配置:', error)
-          this.settings = { ...DEFAULT_SETTINGS }
-          await this.saveData({})
-          new Notice(
-            `配置文件修复失败，已使用默认配置。请重新配置 API key。`,
-            10000
-          )
-        }
-      } else {
-        this.settings = Object.assign({}, DEFAULT_SETTINGS, loadedData ?? {})
-        // 🔧 关键修复：确保 this.settings 不包含 config-backup，防止递归嵌套导致文件膨胀
-        delete (this.settings as unknown as Record<string, unknown>)['config-backup']
-        // 日记链接模板迁移：老数据只有「双链前缀」，按前缀推导模板，日记落盘逐字节不变。
-        // 只能在这里判断（还拿得到原始 loadedData 有没有这个键），落盘交给 processSettingsCompatibility 做一次。
-        const migratedDiaryLinkTemplate = migrateDiaryLinkTemplate(loadedData)
-        if (
-          migratedDiaryLinkTemplate !== undefined &&
-          migratedDiaryLinkTemplate !== this.settings.diaryLinkTemplate
-        ) {
-          this.settings.diaryLinkTemplate = migratedDiaryLinkTemplate
-          this.diaryLinkTemplateMigrated = true
-        }
-      }
-      // 老用户 data.json 可能保存了 100；必须在任何本地化器读取前收敛到运行时硬上限。
-      this.settings.imageDownloadRetries = clampImageDownloadRetries(
-        this.settings.imageDownloadRetries,
-      )
-
-      log('📖 加载主配置完成', {
-        hasData: !!loadedData,
-        dataSize: `${(dataSize / 1024).toFixed(2)} KB`,
-        isCorrupted: isCorrupted,
-        apiKey: this.settings.apiKey ? '***' : '(空)',
-        version: this.settings.version,
-        syncAt: this.settings.syncAt || '(空)'
-      })
-
-      // 2. 仅在配置完全丢失时执行紧急恢复
-      const hasApiKey = this.settings.apiKey && this.settings.apiKey !== DEFAULT_SETTINGS.apiKey
-
-      if (!hasApiKey) {
-        log('⚠️ 检测到API Key丢失，执行紧急恢复...')
-        const tempMigrationManager = new ConfigMigrationManager(this.app, this)
-        const restoredSettings = await tempMigrationManager.performMigration(
-          this.settings,
-          this.manifest.version
-        )
-        this.settings = restoredSettings
-        await this.saveData(this.settings)
-        log('✅ 紧急恢复完成')
-      } else {
-        // ✅ 配置正常，只更新版本号（不触发完整迁移）
-        if (this.settings.version !== this.manifest.version) {
-          this.settings.version = this.manifest.version
-          // 延迟保存，不阻塞启动
-          window.setTimeout(() => { void this.saveSettings() }, 3000)
-        }
-      }
-
-      // 3. 重置同步状态（轻量级操作）
-      this.settings.intervalId = 0
-
-      // 3.1 老用户升级兼容：之前同步过的用户不应在升级后被当成「首次同步」而突然
-      // 自动打开笔记 + 弹窗。这里在加载阶段（早于任何 syncOnStart）就把 firstSyncAutoOpened
-      // 标记为 true 抑制掉。判定同步历史走两路：initialSyncCompleted，或 syncAt / 任一
-      // 设备游标非空（覆盖 initialSyncCompleted 字段出现之前就同步过的更老用户）。
-      // 真正的新用户三者皆空，不会进这里，首轮同步正常触发。
-      const deviceCursors = this.settings.deviceSyncCursors
-      const hasSyncHistory =
-        !!this.settings.syncAt ||
-        (!!deviceCursors && Object.values(deviceCursors).some((c) => !!c))
-      if (shouldSuppressMergeIntroOnLoad({
-        alreadyShown: this.settings.mergeIntroShown,
-        initialSyncCompleted: this.settings.initialSyncCompleted,
-        hasSyncHistory,
-      })) {
-        this.settings.mergeIntroShown = true
-      }
-      if (shouldSuppressFirstSyncOnLoad({
-        firstSyncAutoOpened: this.settings.firstSyncAutoOpened,
-        initialSyncCompleted: this.settings.initialSyncCompleted,
-        hasSyncHistory,
-      })) {
-        this.settings.firstSyncAutoOpened = true
-      }
-
-      // 3.2 一次性归一化已下线的「筛选器/自定义查询」（必须在 3.1 之后：先按真实
-      // 同步历史抑制 auto-open，再重置游标做全量补拉）；也必须在 registerCoreComponents
-      // 之前，保证 syncOnStart 的首轮同步就用归一化后的范围与游标。
-      if (normalizeRetiredQuerySettings(this.settings)) {
-        // 落盘失败必须本地兜住：抛到外层 catch 会用 DEFAULT_SETTINGS 覆盖
-        // 已加载配置（配置丢失路径）。内存里保留归一化结果即可，标记未落盘
-        // 则下次启动幂等重跑。
-        try {
-          await this.saveData(this.settings)
-          log('🔧 已归一化下线的自定义查询设置（范围恢复默认，游标已重置）')
-        } catch (e) {
-          logError('归一化设置落盘失败（内存已生效，下次启动重试）:', e)
-        }
-      }
-
-      // 4. 应用界面语言偏好（强制中文/英文/跟随系统）
-      this.applyLanguagePreference()
-    } catch (error) {
-      logError('❌ 加载基本设置失败:', error)
-      this.settings = { ...DEFAULT_SETTINGS }
+    const [loadedData, deviceId] = await Promise.all([
+      this.loadData() as Promise<Partial<OmnivoreSettings> | null>,
+      loadDeviceId(Platform.isMobile),
+    ])
+    if (this.disposed) return
+    this.deviceId = deviceId
+    if (loadedData != null && (typeof loadedData !== 'object' || Array.isArray(loadedData))) {
+      throw new Error('data.json 应为配置对象，已停止写回')
     }
+    // 大模板和待办队列也可能超过 100 KiB。只清理导致递归膨胀的旧内嵌备份，
+    // 不序列化整棵备份树，也不丢弃设备级开关、游标或其他用户设置。
+    const hadBackup = loadedData != null && 'config-backup' in loadedData
+    this.settings = { ...DEFAULT_SETTINGS, ...loadedData }
+    delete (this.settings as unknown as Record<string, unknown>)['config-backup']
+    const migratedDiaryLinkTemplate = migrateDiaryLinkTemplate(loadedData)
+    if (migratedDiaryLinkTemplate !== undefined && migratedDiaryLinkTemplate !== this.settings.diaryLinkTemplate) {
+      this.settings.diaryLinkTemplate = migratedDiaryLinkTemplate
+      this.diaryLinkTemplateMigrated = true
+    }
+    // 老用户 data.json 可能保存了 100；必须在任何本地化器读取前收敛到运行时硬上限。
+    this.settings.imageDownloadRetries = clampImageDownloadRetries(
+      this.settings.imageDownloadRetries,
+    )
+
+    this.configMigrationManager = new ConfigMigrationManager(this.app, this)
+    const hasApiKey = this.settings.apiKey && this.settings.apiKey !== DEFAULT_SETTINGS.apiKey
+    if (!hasApiKey) {
+      this.settings = await this.configMigrationManager.performMigration(this.settings, this.manifest.version)
+      if (this.disposed) return
+    } else if (this.settings.version !== this.manifest.version) {
+      this.settings.version = this.manifest.version
+      this.versionChanged = true
+    }
+
+    // 3. 重置同步状态（轻量级操作）
+    this.settings.intervalId = 0
+
+    // 3.1 老用户升级兼容：之前同步过的用户不应在升级后被当成「首次同步」而突然
+    // 自动打开笔记 + 弹窗。这里在加载阶段（早于任何 syncOnStart）就把 firstSyncAutoOpened
+    // 标记为 true 抑制掉。判定同步历史走两路：initialSyncCompleted，或 syncAt / 任一
+    // 设备游标非空（覆盖 initialSyncCompleted 字段出现之前就同步过的更老用户）。
+    // 真正的新用户三者皆空，不会进这里，首轮同步正常触发。
+    const deviceCursors = this.settings.deviceSyncCursors
+    const hasSyncHistory =
+      !!this.settings.syncAt ||
+      (!!deviceCursors && Object.values(deviceCursors).some((c) => !!c))
+    if (shouldSuppressMergeIntroOnLoad({
+      alreadyShown: this.settings.mergeIntroShown,
+      initialSyncCompleted: this.settings.initialSyncCompleted,
+      hasSyncHistory,
+    })) {
+      this.settings.mergeIntroShown = true
+    }
+    if (shouldSuppressFirstSyncOnLoad({
+      firstSyncAutoOpened: this.settings.firstSyncAutoOpened,
+      initialSyncCompleted: this.settings.initialSyncCompleted,
+      hasSyncHistory,
+    })) {
+      this.settings.firstSyncAutoOpened = true
+    }
+
+    // 3.2 一次性归一化已下线的「筛选器/自定义查询」（必须在 3.1 之后：先按真实
+    // 同步历史抑制 auto-open，再重置游标做全量补拉）；也必须在 registerCoreComponents
+    // 之前，保证 syncOnStart 的首轮同步就用归一化后的范围与游标。
+    const normalized = normalizeRetiredQuerySettings(this.settings)
+    if (normalized || hadBackup || !hasApiKey) {
+      try {
+        await this.saveData(this.settings)
+        this.versionChanged = false
+      } catch (e) {
+        // 保留已恢复的内存值。迁移是幂等的，不能因写失败再写入空配置。
+        logError('启动设置落盘失败（内存已生效，下次启动重试）:', e)
+      }
+    }
+    if (!this.disposed) this.applyLanguagePreference()
   }
 
   /**
@@ -445,45 +375,17 @@ export default class OmnivorePlugin extends Plugin {
     this.registerCommands()
     this.registerRibbonIcon()
     this.registerFileMenu()
-    // ✅ 设置页面Tab延迟创建，移到initializeNonCriticalFeatures()
-
-    // 启动时同步检查（按设备生效）
-    if (this.getEffectiveAutoSync().syncOnStart) {
-      this.app.workspace.onLayoutReady(() => {
-        // 延迟2秒执行同步，确保启动完成
-        window.setTimeout(() => {
-          if (this.settings.apiKey) {
-            void this.fetchOmnivore(false).then(() => {
-              this.refreshFileExplorer()
-            })
-          }
-        }, 2000)
-      })
-    }
+    this.addSettingTab(new OmnivoreSettingTab(this.app, this))
   }
 
   /**
    * 🚀 延迟初始化非关键功能
    */
   private async initializeNonCriticalFeatures(): Promise<void> {
-    // 定时同步优先启动，独立于其他初始化（只依赖当前设备的 deviceAutoSync 配置，无其他依赖）
-    try {
-      this.scheduleSync()
-    } catch (error) {
-      logError('定时同步启动失败:', error)
-    }
-
     try {
       log('🚀 初始化非关键功能...')
-
-      // 0. 延迟创建设置页面Tab（避免阻塞启动）
-      this.addSettingTab(new OmnivoreSettingTab(this.app, this))
-
-      // 1. 延迟创建配置迁移管理器
-      this.configMigrationManager = new ConfigMigrationManager(this.app, this)
-
-      // 2. 延迟执行设置兼容性处理
       await this.processSettingsCompatibility()
+      if (this.disposed) return
 
       // 3. 延迟初始化高亮颜色
       setOrUpdateHighlightColors(this.settings.highlightColorMapping)
@@ -730,7 +632,7 @@ export default class OmnivorePlugin extends Plugin {
    */
   private async processSettingsCompatibility(): Promise<void> {
     try {
-      let needsSave = false
+      let needsSave = this.versionChanged
 
       // 自定义查询兜底：空值回填默认。正常路径 normalizeRetiredQuerySettings
       // 已在加载阶段保证非空；E2E harness 预置 customQueryNormalized 的隔离查询
@@ -1099,7 +1001,9 @@ export default class OmnivorePlugin extends Plugin {
   }
 
   onunload() {
-    this.localizationDisposed = true
+    this.disposed = true
+    if (this.startupSyncTimer !== undefined) window.clearTimeout(this.startupSyncTimer)
+    if (this.featureTimer !== undefined) window.clearTimeout(this.featureTimer)
     this.pendingLocalizationFiles.clear()
     // 清理防抖timeout
     if (this.refreshTimeout) {
@@ -1155,6 +1059,7 @@ export default class OmnivorePlugin extends Plugin {
   }
 
   scheduleSync(): void {
+    if (this.disposed) return
     // clear previous interval
     if (this.settings.intervalId > 0) {
       window.clearInterval(this.settings.intervalId)
@@ -1166,7 +1071,8 @@ export default class OmnivorePlugin extends Plugin {
       // schedule new interval
       const intervalId = window.setInterval(
         () => {
-          void this.fetchOmnivore(false)
+          if (this.disposed || !this.settings.apiKey) return
+          void this.fetchOmnivore(false).catch(error => logError('定时同步失败:', error))
         },
         frequency * 1000,
       )
@@ -2316,7 +2222,7 @@ export default class OmnivorePlugin extends Plugin {
   }
 
   private startBackgroundLocalization(files: TFile[], manual: boolean, allowBurn = true): void {
-    if (this.localizationDisposed) return
+    if (this.disposed) return
     this.pendingLocalizationFiles ??= new Set()
     for (const file of files) this.pendingLocalizationFiles.add(file)
     this.backgroundLocalizationRequested = true
@@ -2327,7 +2233,7 @@ export default class OmnivorePlugin extends Plugin {
       .then(async () => {
         while (
           this.backgroundLocalizationRequested &&
-          !this.localizationDisposed
+          !this.disposed
         ) {
           this.backgroundLocalizationRequested = false
           const batch = [...this.pendingLocalizationFiles]
@@ -2348,7 +2254,7 @@ export default class OmnivorePlugin extends Plugin {
       .catch((error) => logError('后台本地化失败，保留续传任务', error))
       .finally(() => {
         this.backgroundLocalizationPromise = null
-        if (this.backgroundLocalizationRequested && !this.localizationDisposed)
+        if (this.backgroundLocalizationRequested && !this.disposed)
           this.startBackgroundLocalization([], false, this.backgroundLocalizationBurnRequested)
       })
   }

@@ -12,8 +12,7 @@ import { DeviceAutoSyncConfig, OmnivoreSettings } from './index'
  * 三个分支：
  * 1. deviceAutoSync[deviceId] 有值 → 用设备条目
  * 2. 当前设备没条目 + deviceAutoSyncMigrated=true → 视为「新设备」，返回 {0,false}
- *    关键：首次在这台设备上启动时，initializeNonCriticalFeatures 的 scheduleSync /
- *    registerCoreComponents 的 syncOnStart 检查会在延迟 3s 的迁移之前运行。
+ *    关键：配置和布局就绪时会先检查启动同步并注册定时器，设备迁移可能尚未落盘。
  *    如果这里回退到顶层 legacy（那是另一台已迁移设备当初用的值），新设备就会
  *    错误地按其他设备的频率自动同步。必须在这里直接返回默认值。
  * 3. 未迁移（deviceAutoSyncMigrated=false）→ 回退到顶层 legacy 字段（升级路径）
