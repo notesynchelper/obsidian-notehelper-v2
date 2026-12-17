@@ -22,7 +22,7 @@ function harness(kind: 'image' | 'attachment') {
     active++; peak = Math.max(peak, active)
     if (file.path === 'slow.md') await new Promise<void>(resolve => releases.push(resolve))
     active--
-    return kind === 'image' ? { status: 'ok', localPath: 'images/a.png' } : { replacement: `📎 [[attachments/${object.fileName}|${object.fileName}]]`, localized: true }
+    return kind === 'image' ? { status: 'ok', localPath: 'images/a.png' } : { localPath: `attachments/${object.fileName}` }
   })
   const add = async (name: string, count: number) => {
     const file = Object.assign(new TFile(), { path: name, basename: name })

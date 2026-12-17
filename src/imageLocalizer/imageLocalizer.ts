@@ -33,6 +33,7 @@ import { DateTime } from 'luxon'
 import { Item } from '@omnivore-app/api'
 import { isAlwaysLocalizeDomain, isNeverLocalizeUrl } from '../common/imageRelay'
 import { LocalizerItemMeta } from '../common/localizerItemMeta'
+import { localLink, localizedLinkPath } from '../common/localizedLink'
 import {
   emptyLocalizationResult,
   LocalizationResult,
@@ -183,7 +184,7 @@ export class ImageLocalizer {
     if (!content || !filePath || !this.urlLocalMap.hasFile(filePath)) return content
 
     const staleUrls: string[] = []
-    const edits = this.collectLocalizationEdits(content, (url) => {
+    const edits = this.collectLocalizationEdits(content, filePath, (url) => {
       const localPath = this.urlLocalMap.get(filePath, url)
       if (!localPath) return undefined
       if (!this.vault.getAbstractFileByPath(localPath)) {
@@ -208,28 +209,23 @@ export class ImageLocalizer {
    */
   private collectLocalizationEdits(
     content: string,
+    notePath: string,
     resolve: (url: string) => string | undefined,
   ): { start: number; end: number; replacement: string }[] {
     const edits: { start: number; end: number; replacement: string }[] = []
+    // 下载与重放都在写入时算相对路径，缓存始终用完整库路径。
+    const embedImage = (path: string, alt?: string) => `!${localLink(localizedLinkPath(notePath, path), alt)}`
 
     // Pass 1: 标准图片语法。共享扫描器支持嵌套括号/中括号与完整 HTML 属性语法。
     let match: RegExpExecArray | null
     for (const imageMatch of scanImageSyntax(content)) {
-      const {
-        fullText,
-        url,
-        alt: parsedAlt,
-        startIndex,
-        endIndex,
-        kind,
-      } = imageMatch
+      const { url, alt, startIndex, endIndex, kind } = imageMatch
       if (isNeverLocalizeUrl(url)) continue
       const localPath = resolve(url)
       if (!localPath) continue
 
       let start = startIndex
       let end = endIndex
-      const alt = parsedAlt
       const isHtml = kind === 'html'
 
       // 可点击图片（image 紧贴包在外层 markdown 链接里）：
@@ -264,16 +260,7 @@ export class ImageLocalizer {
         liftOut = /^\s{0,3}</.test(content.slice(lineStart, start + 1))
       }
 
-      const embed = this.generateMarkdownLink(
-        {
-          originalUrl: url,
-          originalText: fullText,
-          alt,
-          startIndex: 0,
-          endIndex: 0,
-        },
-        localPath,
-      )
+      const embed = embedImage(localPath, alt)
       edits.push({
         start,
         end,
@@ -295,16 +282,7 @@ export class ImageLocalizer {
       edits.push({
         start: match.index,
         end: match.index + fullMatch.length,
-        replacement: this.generateMarkdownLink(
-          {
-            originalUrl: url,
-            originalText: fullMatch,
-            alt: linkText || undefined,
-            startIndex: 0,
-            endIndex: 0,
-          },
-          localPath,
-        ),
+        replacement: embedImage(localPath, linkText),
       })
     }
 
@@ -545,7 +523,7 @@ export class ImageLocalizer {
       if (urlToLocal.size > 0) {
         let replaceCount = 0
         const result = await this.vault.process(file, (content) => {
-          const edits = this.collectLocalizationEdits(content, (url) => urlToLocal.get(url))
+          const edits = this.collectLocalizationEdits(content, file.path, (url) => urlToLocal.get(url))
           if (edits.length === 0) return content
           replaceCount = edits.length
           return this.applyLocalizationEdits(content, edits)
@@ -753,20 +731,6 @@ export class ImageLocalizer {
     )
 
     return replaceIllegalCharsFolder(normalizePath(folderPath))
-  }
-
-  /**
-   * 生成 Markdown 图片链接
-   * @param image 图片信息
-   * @param localPath 本地路径
-   */
-  private generateMarkdownLink(image: ImageInfo, localPath: string): string {
-    // 优先使用 Wiki 链接格式（Obsidian 推荐）
-    if (image.alt) {
-      return `![[${localPath}|${image.alt}]]`
-    }
-
-    return `![[${localPath}]]`
   }
 
   /**

@@ -10,8 +10,8 @@ jest.mock('../src/logger', () => ({ log: jest.fn(), logError: jest.fn() }))
 const source = 'https://files.example/file.pdf'
 const reference = prepareTemplateFileAttachment({ url: source, folder: "Files/O'Brien & Sons", fileName: 'file.pdf', savedAt: '2026-10-07' }, 'revision-1')
 const original = withTemplateFileAttachment(`---\nfile: ${reference.placeholder}\nuser: keep\n---\n![[${reference.placeholder}]]\nraw: ${reference.placeholder}`, reference)
-function harness() {
-  let content = original
+function harness(initial = original) {
+  let content = initial
   const files = new Map<string, TFile>(), bytes = new Map<string, ArrayBuffer>()
   const file = Object.assign(new TFile(), { path: 'file.md', basename: 'file' })
   const store = new PendingLocalizeStore()
@@ -46,6 +46,32 @@ test('a FILE template survives a failed attempt and restart, then replaces every
   expect(h.read()).toContain(`raw: ${target}`)
   expect(parseYaml(h.read().split('---')[1])).toEqual({ file: target, user: 'keep' })
   expect(h.store.size).toBe(0)
+})
+test('relative FILE links preserve wiki aliases and PDF fragments, encoding only Markdown destinations', async () => {
+  const token = reference.placeholder
+  const body = withTemplateFileAttachment([
+    '---', `path: ${token}`, `wiki: "[[${token}]]"`, '---',
+    `![[${token}#page=2|阅读]]`, `[[${token}]]`, `[资料](${token}#page=3)`, `![](<${token}>)`, `raw: ${token}`,
+  ].join('\n'), reference)
+  const h = harness(body)
+  h.file.path = 'Files/Notes/file.md'
+  const path = "Files/O'Brien & Sons/报告 (1)%20.pdf"
+  jest.mocked(downloadAttachment).mockResolvedValueOnce({ success: true, localPath: path })
+  expect(await h.localizer().localizeFile(h.file)).toBe(true)
+  const [, yaml, markdown] = h.read().split('---')
+  expect(parseYaml(yaml)).toEqual({ path, wiki: `[[${path}]]` })
+  const rel = "../O'Brien & Sons/报告 (1)%20.pdf"
+  const href = "../O'Brien%20&%20Sons/报告%20%281%29%2520.pdf"
+  expect(markdown.trim()).toBe(`![[${rel}#page=2|阅读]]\n[[${rel}]]\n[资料](${href}#page=3)\n![](<${href}>)\nraw: ${path}`)
+})
+test('an expired FILE keeps its remote URL in body and frontmatter even when folders overlap', async () => {
+  const h = harness()
+  h.file.path = 'Files/Notes/file.md'
+  jest.mocked(downloadAttachment).mockResolvedValueOnce({ success: false, expired: true })
+  expect(await h.localizer().localizeFile(h.file)).toBe(true)
+  expect(h.read()).toContain(`![[${source}]]`)
+  expect(h.read()).toContain(`⚠️ 附件已过期：[file.pdf](${source})`)
+  expect(parseYaml(h.read().split('---')[1])).toEqual({ file: source, user: 'keep' })
 })
 test('burn-after-reading recognizes a pending FILE path even though its source is stored in an encoded descriptor', () => {
   const record = { originalImageUrls: [], originalAttachmentUrls: extractRemoteAttachmentUrls(original) }

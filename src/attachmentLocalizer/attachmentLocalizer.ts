@@ -1,4 +1,5 @@
-import { scanTemplateFileAttachments, replaceTemplateFileAttachment, TemplateFileReference } from '../common/templateFileAttachment'
+import { scanTemplateFileAttachments, replaceTemplateFileAttachment } from '../common/templateFileAttachment'
+import { isRelativeLinkPath, localLink, localizedLinkPath } from '../common/localizedLink'
 import { LocalizationWorkPool, LocalizationRound, drainConcurrentNotes } from '../common/localizationWorkPool'
 import { LocalizationProgress, LocalizationProgressListener } from '../common/localizationProgress'
 import { nextLocalizationAttempt } from '../common/localizationRetryScheduler'
@@ -36,7 +37,7 @@ import {
   emptyLocalizationResult,
   LocalizationResult,
 } from '../common/localizationResult'
-import { unhideNameSegment, replaceIllegalCharsFolder } from '../util'
+import { unhideNameSegment, replaceIllegalCharsFolder, replaceLinkUnsafeChars } from '../util'
 import { PendingLocalizeStore } from '../imageLocalizer/pendingQueueStore'
 
 /**
@@ -78,6 +79,9 @@ export function extractFileAttachmentFromContent(
     fileSize: match[3],
   }
 }
+
+// 跨轮复用的是已落盘的库路径。生成正文链接需要等到原子写入时，笔记可能在下载中移动。
+type AttachmentResult = { localPath: string; terminal?: false } | { terminal: true; localPath?: never }
 
 export class AttachmentLocalizer {
   private downloadLifetime = new AbortController()
@@ -196,7 +200,7 @@ export class AttachmentLocalizer {
         return true
       }
 
-      const replacements: { original: string; local: string; template?: TemplateFileReference; expired?: boolean }[] = []
+      const replacements: { attachment: AttachmentInfo; result: AttachmentResult }[] = []
       let allLocalized = true
 
       // 先下载所有附件（耗时操作）
@@ -226,16 +230,8 @@ export class AttachmentLocalizer {
           else delete missing[attachment.originalUrl]
           const result = operation.result
           if (result) {
-            replacements.push({
-              original: attachment.originalText,
-              local: result.replacement,
-              template: attachment.template,
-              expired: result.terminal,
-            })
-            // terminal（源站 NoSuchKey 真过期）是【永久】失败：再同步多少次也回不来。
-            // 它已经在正文里留下 ⚠️已过期 标记，算"能做的都做完了"，绝不能计入
-            // 可重试失败 —— 否则任务永远排回队列，每次同步重下一次、再追加一个标记。
-            if (!result.localized && !result.terminal) { allLocalized = false; task.connectionOnlyFailure = false }
+            // 已过期是终态，保留原链接并标记，不再把任务排回重试队列。
+            replacements.push({ attachment, result })
           } else {
             allLocalized = false
             task.connectionOnlyFailure = task.connectionOnlyFailure && operation.connectionUnavailable
@@ -252,18 +248,21 @@ export class AttachmentLocalizer {
       // 使用 vault.process 原子地读取-替换-写入，避免覆盖用户的编辑器修改
       if (replacements.length > 0) {
         await this.vault.process(file, (content) => {
-          for (const { original, local, template, expired } of replacements) {
-            if (expired && generation !== (this.missingBudgetGeneration.get(file) ?? 0)) continue
+          for (const { attachment, result } of replacements) {
+            const { template, originalUrl, originalText, fileName } = attachment
+            if (result.terminal && generation !== (this.missingBudgetGeneration.get(file) ?? 0)) continue
             if (template) {
               const before = content
-              content = replaceTemplateFileAttachment(content, template, local)
-              if (expired && content !== before) content += `\n> ⚠️ 附件已过期：[${template.fileName}](${template.url})\n`
+              content = replaceTemplateFileAttachment(content, template, result.localPath ?? originalUrl, file.path)
+              if (result.terminal && content !== before) content += `\n> ⚠️ 附件已过期：[${template.fileName}](${template.url})\n`
               continue
             }
-            // 幂等护栏：目标文本已在正文里就跳过。同文件里"过期附件 + 瞬态失败附件"
-            // 并存时整篇会重排重试，若不判重，过期那条的 ⚠️已过期 会每轮再追加一个。
-            if (content.includes(local)) continue
-            content = content.split(original).join(local)
+            const replacement = result.terminal
+              ? `📎 [${fileName}](${originalUrl}) ⚠️已过期`
+              : this.generateMarkdownLink(attachment, localizedLinkPath(file.path, result.localPath))
+            // 重试时只防过期标记重复追加。成功下载的同名链接可能已在正文另一处出现。
+            if (result.terminal && content.includes(replacement)) continue
+            content = content.split(originalText).join(replacement)
           }
           return content
         })
@@ -281,7 +280,7 @@ export class AttachmentLocalizer {
    * 处理单个附件（下载、保存）
    * @param attachment 附件信息
    * @param file 所属文件
-   * @returns 替换后的markdown文本，失败返回 null
+   * @returns 已保存的库路径或过期终态，可重试失败返回 null
    */
   private async processAttachment(
     attachment: AttachmentInfo,
@@ -289,7 +288,7 @@ export class AttachmentLocalizer {
     meta: LocalizerItemMeta | undefined,
     missing: MissingObjectRecords,
     onRetryAfter: (at: number, connectionUnavailable?: boolean) => void,
-  ): Promise<{ replacement: string; localized: boolean; terminal?: boolean; localPath?: string } | null> {
+  ): Promise<AttachmentResult | null> {
     try {
       const url = attachment.originalUrl
 
@@ -300,8 +299,7 @@ export class AttachmentLocalizer {
         this.options.retryDelay,
         {
           ...(Platform?.isMobile ? { streamTarget: { vault: this.vault,
-            folder: attachment.template?.folder ?? this.generateFolderPath(file, meta),
-            fileName: this.sanitizeFileName(attachment.fileName), signal: this.downloadLifetime.signal } } : {}),
+            ...this.attachmentTarget(attachment, file, meta), signal: this.downloadLifetime.signal } } : {}),
           expectedBytes: parseAttachmentSizeBytes(attachment.fileSize),
           savedAt: attachment.template?.savedAt ?? meta?.savedAt,
           ...missing[url],
@@ -321,13 +319,7 @@ export class AttachmentLocalizer {
       // 文件已过期
       if (downloadResult.expired) {
         log(`附件已过期，保留原链接并添加标记: ${attachment.fileName}`)
-        // 返回带过期标记的文本
-        return {
-          replacement: attachment.template ? url : `📎 [${attachment.fileName}](${url}) ⚠️已过期`,
-          localized: false,
-          // 源站 NoSuchKey = 永久失败，标记完即终态，不进重试队列
-          terminal: true,
-        }
+        return { terminal: true }
       }
 
       if (!downloadResult.success || (!downloadResult.data && !downloadResult.localPath)) {
@@ -335,52 +327,33 @@ export class AttachmentLocalizer {
         return null
       }
 
-      // 生成存储路径
-      const folderPath = attachment.template?.folder ?? this.generateFolderPath(file, meta)
-
-      // 保存附件
-      const localPath = downloadResult.localPath ?? await this.saveAttachmentToVault(
-        folderPath,
-        attachment.fileName,
-        downloadResult.data as ArrayBuffer
-      )
-
-      // 生成替换后的markdown链接
-      return {
-        replacement: attachment.template ? localPath : this.generateMarkdownLink(attachment, localPath),
-        localized: true,
-        localPath,
-      }
+      if (downloadResult.localPath) return { localPath: downloadResult.localPath }
+      const { folder, fileName } = this.attachmentTarget(attachment, file, meta)
+      const localPath = await saveContentAddressed(this.vault, folder, fileName, downloadResult.data as ArrayBuffer)
+      return { localPath }
     } catch (error) {
       logError(`处理附件失败: ${attachment.originalUrl}`, error)
       return null
     }
   }
 
-  /**
-   * 保存附件到 Vault
-   */
-  private async saveAttachmentToVault(
-    folderPath: string,
-    fileName: string,
-    data: ArrayBuffer
-  ): Promise<string> {
-    return saveContentAddressed(this.vault, folderPath, this.sanitizeFileName(fileName), data)
-  }
-
-  /**
-   * 清理文件名中的非法字符
-   */
-  private sanitizeFileName(fileName: string): string {
+  /** 桌面保存与移动端流式下载使用相同的目录、文件名清理规则。 */
+  private attachmentTarget(attachment: AttachmentInfo, file: TFile, meta?: LocalizerItemMeta) {
+    const folder = attachment.template?.folder ?? this.generateFolderPath(file, meta)
     // Windows 不允许的字符: \ / : * ? " < > |
     // 同时去除前后空格和点号（Windows 文件名不能以点号结尾）
-    const sanitized = fileName
+    const sanitized = attachment.fileName
       .replace(/[\\/:*?"<>|]/g, '_')
       .trim()
       .replace(/\.+$/, '')
 
     // Obsidian 会隐藏 dot-file；附件被藏起来后，正文 wikilink 点开是空的。
-    return unhideNameSegment(sanitized)
+    let fileName = unhideNameSegment(sanitized)
+    // 半角 # 会被截成锚点。相对引用沿用文章的全角替换，其他目录保留原命名规则。
+    if (fileName.includes('#') && isRelativeLinkPath(localizedLinkPath(file.path, `${folder}/${fileName}`))) {
+      fileName = replaceLinkUnsafeChars(fileName)
+    }
+    return { folder, fileName }
   }
 
   /**
@@ -439,7 +412,7 @@ export class AttachmentLocalizer {
     // 使用 Wiki 链接格式，保留文件名作为显示文本
     // 格式：📎 [[本地路径|文件名]]
     const sizeInfo = attachment.fileSize ? ` (${attachment.fileSize})` : ''
-    return `📎 [[${localPath}|${attachment.fileName}]]${sizeInfo}`
+    return `📎 ${localLink(localPath, attachment.fileName)}${sizeInfo}`
   }
 
   /**

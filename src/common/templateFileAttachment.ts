@@ -1,5 +1,6 @@
 import { parseYaml, stringifyYaml } from 'obsidian'
 import { calculateHexMD5 } from './vaultStore'
+import { isRelativeLinkPath, localLink, localMarkdownHref, localizedLinkPath } from './localizedLink'
 
 export interface TemplateFileAttachment {
   version: 1
@@ -39,10 +40,11 @@ export function scanTemplateFileAttachments(content: string): TemplateFileRefere
 }
 
 /** Preserve latest editor content; replace only the descriptor's unique path. */
-export function replaceTemplateFileAttachment(content: string, reference: TemplateFileReference, target: string): string {
+export function replaceTemplateFileAttachment(content: string, reference: TemplateFileReference, target: string, notePath: string): string {
   if (!content.includes(reference.marker)) return content
   const replace = (value: string) => value.split(reference.placeholder).join(target)
   const fm = content.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/)
+  let header = fm?.[0] ?? ''
   if (fm?.[1].includes(reference.placeholder)) {
     const walk = (value: unknown): unknown => {
       if (typeof value === 'string') return replace(value)
@@ -53,7 +55,20 @@ export function replaceTemplateFileAttachment(content: string, reference: Templa
       return value
     }
     const yaml = stringifyYaml(walk(parseYaml(fm[1])))
-    content = `---\n${yaml.trimEnd()}\n---\n${content.slice(fm[0].length)}`
+    header = `---\n${yaml.trimEnd()}\n---\n`
   }
-  return replace(content).split(reference.marker).join('')
+
+  // Keep frontmatter and bare fileAttachment values usable as vault paths.
+  // Only link destinations in the body are relative. Never shorten an expired URL.
+  let body = content.slice(fm?.[0].length ?? 0).split(reference.marker).join('')
+  const path = target === reference.url ? target : localizedLinkPath(notePath, target)
+  if (isRelativeLinkPath(path)) {
+    const token = reference.placeholder.replace(/\./g, '\\.') // validated by scanTemplateFileAttachments
+    body = body
+      .replace(new RegExp(`\\[\\[${token}(#[^|\\]\\n]*)?(?:\\|([^\\]\\n]*))?\\]\\]`, 'g'),
+        (_, subpath: string, alias: string) => localLink(path, alias, subpath))
+      .replace(new RegExp(`(\\]\\(\\s*<?)${token}(?=[#>\\s)])`, 'g'),
+        (_, start: string) => start + localMarkdownHref(path))
+  }
+  return header + replace(body)
 }
