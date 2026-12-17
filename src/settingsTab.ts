@@ -177,6 +177,7 @@ export class OmnivoreSettingTab extends PluginSettingTab {
   constructor(app: App, plugin: OmnivorePlugin) {
     super(app, plugin)
     this.plugin = plugin
+    this.containerEl.addClass('notehelper-settings')
     // 输入过程中不弹校验提示，离开输入框时再提示
     this.containerEl.addEventListener('focusout', event => flushValidationNotice(event.target))
     // 手动改路径后，快捷设置按钮的显隐随之更新（onChange 已同步写入 settings）

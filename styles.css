@@ -409,8 +409,8 @@ VIP Status Display
 .notehelper-api-key-status[data-state="format"] { color: var(--text-warning); }
 .notehelper-api-key-status { margin-top: 6px; }
 .notehelper-presets .setting-item-control { flex-wrap: wrap; }
-[data-path-key] .setting-item-control { flex-wrap: nowrap; min-width: 0; }
-[data-path-key] .setting-item-control input { min-width: 70px; width: 100%; }
+.notehelper-settings [data-path-key] .setting-item-control { min-width: 0; }
+.notehelper-settings [data-path-key] input { min-width: 70px; width: 100%; }
 .notehelper-presets { display: block; }
 .notehelper-presets .setting-item-info { margin-bottom: 8px; }
 .notehelper-presets .setting-item-control { justify-content: flex-start; }
@@ -448,4 +448,60 @@ button.notehelper-insert-variable {
 }
 .notehelper-template-body-warning-btn {
 	margin-left: 8px;
+}
+
+/* 桌面滚轮经过长模板时继续滚设置页，点进编辑后用原生文本框滚动。 */
+body:not(.is-mobile) .notehelper-settings textarea {
+	scrollbar-gutter: stable;
+}
+body:not(.is-mobile) .notehelper-settings textarea:not(:focus) {
+	overflow-y: hidden;
+}
+
+/* 宿主的 .vertical-tab-content 是 inline-size 容器。按扣掉侧栏的可用宽度排版，
+   同时覆盖手机、旧版设置弹窗和独立的设置窗口。 */
+@container (max-width: 520px) {
+	.notehelper-settings .setting-item:not(.mod-toggle) {
+		flex-direction: column;
+		align-items: stretch;
+	}
+	.notehelper-settings .setting-item-info {
+		max-width: 100%;
+		overflow-wrap: anywhere;
+	}
+	.notehelper-settings .setting-item:not(.mod-toggle) .setting-item-info {
+		margin-inline-end: 0;
+	}
+	.notehelper-settings .setting-item:not(.mod-toggle) .setting-item-control {
+		width: 100%;
+		min-width: 0;
+		justify-content: flex-start;
+	}
+	.notehelper-settings .setting-item-control :is(input:not([type=checkbox]), textarea, select) {
+		min-width: 0;
+		max-width: 100%;
+		width: 100%;
+	}
+	/* 新版宿主用绝对定位的隐藏副本测量下拉项。靠末端放，保留测量宽度。 */
+	.notehelper-settings .dropdown.is-measuring {
+		inset-inline-end: 0;
+	}
+	/* 路径或模板独占首行，插变量与选目录、重置等按钮共享下一行。 */
+	.notehelper-settings [data-path-key] .setting-item-control {
+		flex-wrap: wrap;
+	}
+	.notehelper-settings .notehelper-template-variable-row textarea {
+		flex-basis: 100%;
+	}
+	.notehelper-settings .notehelper-insert-variable {
+		flex: 1 1 0;
+		min-width: 0;
+	}
+	.notehelper-settings .setting-item-control button,
+	.notehelper-settings .vip-refresh-fresh-btn {
+		white-space: normal;
+		overflow-wrap: anywhere;
+		height: auto;
+		min-height: var(--input-height);
+	}
 }
