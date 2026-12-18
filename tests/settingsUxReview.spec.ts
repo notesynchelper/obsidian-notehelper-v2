@@ -7,7 +7,9 @@ jest.mock('obsidian', () => ({
   PluginSettingTab: class {},
   Setting: class {
     descEl = { createDiv: () => ({}) }
+    settingEl = { addClass() {} }
     setName() { return this }
+    addButton() { return this }
     setDesc() { return this }
     addText() { return this }
     setHeading() { return this }
