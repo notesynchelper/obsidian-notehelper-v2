@@ -17,7 +17,7 @@ import {
   calendarDayDiff,
 } from '../src/vip/renewalReminder'
 
-// jest.config.js 固定 TZ=UTC，下面的「本地时间」= UTC，天边界确定。
+// jest globalSetup 固定 TZ=UTC，下面的「本地时间」= UTC，天边界确定。
 const at = (iso: string) => new Date(iso)
 
 const vip = (

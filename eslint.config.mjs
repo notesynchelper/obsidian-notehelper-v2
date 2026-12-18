@@ -14,7 +14,6 @@ export default defineConfig([
       'tests/**',
       'src/__mocks__/**',
       'esbuild.config.mjs',
-      'jest.config.js',
       'switch-mode.mjs',
       'coverage/**',
     ],

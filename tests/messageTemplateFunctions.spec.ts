@@ -19,7 +19,7 @@ function makeMessage(overrides: Partial<Item> = {}): Item {
   return {
     id: 'msg-id-001',
     title: '同步助手_20260324_001_文本',
-    // jest 固定 TZ=UTC（jest.config.js），下面的时分秒断言都按 UTC 写
+    // jest 固定 TZ=UTC（package.json 的 jest.globalSetup），下面的时分秒断言都按 UTC 写
     savedAt: '2026-03-24T10:57:21.000Z',
     updatedAt: '2026-03-24T10:57:21.000Z',
     content: '今天开会讨论了新功能的设计方案',

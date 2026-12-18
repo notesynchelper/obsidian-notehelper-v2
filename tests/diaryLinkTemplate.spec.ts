@@ -117,7 +117,7 @@ function baseItem(overrides: Partial<any> = {}): any {
 		id: 'item-1',
 		title: 'Some Article Title',
 		content: '<p>some content</p>',
-		// jest 固定 TZ=UTC（jest.config.js），timeSaved 就是 10:30:00
+		// jest 固定 TZ=UTC（package.json 的 jest.globalSetup），timeSaved 就是 10:30:00
 		savedAt: '2024-01-15T10:30:00.000Z',
 		updatedAt: '2024-01-15T10:30:00.000Z',
 		createdAt: '2024-01-15T10:30:00.000Z',

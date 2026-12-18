@@ -19,4 +19,4 @@
 {{#extract}}{{{rawTitle}}}|^同步助手_\d{8}_([\s\S]+)_[^_]+$|$1{{/extract}}
 ```
 
-规则没有命中或结果为空时原样返回取值。日期等其它变量与用法见 [模板变量](../TEMPLATE-VARIABLES.md)。市场版保留 Templater 标签文本，不执行跨插件插值。
+规则没有命中或结果为空时原样返回取值。日期等其它变量与用法见 [模板变量](TEMPLATE-VARIABLES.md)。市场版保留 Templater 标签文本，不执行跨插件插值。

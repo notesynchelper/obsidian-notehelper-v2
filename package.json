@@ -62,5 +62,37 @@
 	"volta": {
 		"node": "18.18.0",
 		"yarn": "1.22.19"
+	},
+	"jest": {
+		"testEnvironment": "node",
+		"globalSetup": "<rootDir>/tests/jest-global-setup.js",
+		"setupFiles": [
+			"<rootDir>/tests/setup-window-alias.js"
+		],
+		"roots": [
+			"<rootDir>/tests"
+		],
+		"moduleFileExtensions": [
+			"ts",
+			"js"
+		],
+		"testRegex": "(/__tests__/.*|(\\.|/)(test|spec))\\.(jsx?|tsx?)$",
+		"testPathIgnorePatterns": [
+			"/node_modules/",
+			"<rootDir>/tests/real-obsidian/"
+		],
+		"moduleNameMapper": {
+			"^obsidian$": "<rootDir>/src/__mocks__/obsidian.ts"
+		},
+		"transform": {
+			"^.+\\.tsx?$": "ts-jest"
+		},
+		"collectCoverage": true,
+		"coverageDirectory": "<rootDir>/coverage"
+	},
+	"prettier": {
+		"semi": false,
+		"singleQuote": true,
+		"endOfLine": "auto"
 	}
 }

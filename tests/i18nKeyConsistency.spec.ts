@@ -63,7 +63,7 @@ describe('i18n key consistency', () => {
 })
 
 describe('t() runtime', () => {
-  // jest is configured with testEnvironment:"node" (see jest.config.js), so
+  // jest is configured with testEnvironment:"node" (see the jest field in package.json), so
   // `window` is undefined by default. Install a minimal localStorage + moment
   // shim so we can exercise the same code path the Obsidian renderer uses.
   let store: Record<string, string> = {}

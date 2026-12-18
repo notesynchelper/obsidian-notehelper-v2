@@ -1,5 +1,33 @@
 # Bi Ji Tong Bu
 
+## 微信里看到的，转发给 Obsidian 好友就进笔记库
+
+官网：[www.bijitongbu.com](https://www.bijitongbu.com)
+
+<img src="https://obsidian.notebooksyncer.com/qr/notehelper-features.png" alt="笔记同步助手功能介绍" width="100%">
+
+**三步开始用：**
+
+1. **关注「笔记同步助手」服务号**：微信扫下方二维码关注，在对话框里点「用 Obsidian」，拿到你的专属密钥，填进本插件设置。
+2. **添加「Obsidian」好友**：服务号会同时发来 Obsidian 好友的二维码，扫码加好友。
+3. **把想存的内容发给 Obsidian 好友**：插件会把整理好的笔记同步进你的 Obsidian 库。
+
+**能发什么：**
+
+| 发给 Obsidian 好友 | 进到 Obsidian 里 |
+|---|---|
+| 文字、图片 | 原样保存成笔记 |
+| 文章链接、博客 | 正文和图片完整落地的图文笔记 |
+| 视频 | 自动 AI 整理为图文笔记 |
+| 文档（Word / PDF / PPT 等） | 自动转成 Markdown，并附上原文件 |
+| 录音 | AI 整理成速记 |
+
+<img src="https://obsidian.notebooksyncer.com/qr/mp-obsidian.jpg" alt="笔记同步助手服务号二维码" width="200">
+
+微信扫码关注「笔记同步助手」服务号
+
+---
+
 [English](#english) | [中文](#中文)
 
 ---
@@ -130,7 +158,7 @@ When localization is enabled, notes are saved first while images and attachments
 
 ### 模板变量
 
-见 [TEMPLATE-VARIABLES.md](TEMPLATE-VARIABLES.md)。
+见 [TEMPLATE-VARIABLES.md](docs/TEMPLATE-VARIABLES.md)。
 
 ### 许可证
 
