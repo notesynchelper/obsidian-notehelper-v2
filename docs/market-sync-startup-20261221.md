@@ -6,8 +6,8 @@
 
 - 市场版基点：`485b665`（本地 `main`）。
 - 本地实施分支：`sync/market-3.2.18-startup-20261221`。
-- 主项目 T2 产品来源：`4c63a0753eed0f9e69762fa3e62f4f837325d9bc`。
-- T2 复检后测试桩修复来源：`531754829a10152314f8c48a16ea90b68e2d48a3`。
+- 主项目本地 main 同步源：`531754829a10152314f8c48a16ea90b68e2d48a3`。
+- 该提交包含 T2 产品改动 `4c63a0753eed0f9e69762fa3e62f4f837325d9bc` 与复检后的测试桩修复。
 - 主项目 T2 的测量驱动目录 `tests/real-obsidian/startup-measurement/` 没有带入市场版。
 
 ## 同步范围
@@ -63,10 +63,27 @@
 
 ## G3 / G4 状态
 
-G3 使用市场版自己的构建产物，待独占 QA 账号租约后运行：
+## 效果边界
 
-- `run-market-settings-input-pull-screenshot.js --display=112`
-- `run-market-update-reminder-screenshot.js --display=111`
-- 逐张人工查看 `settings-page.png`、`settings-page-expanded.png`、`after-pull.png`
+Windows 125MB `data.json` 的合成复现中，面板行从 3444/1090ms 降到 56/58ms，小配置从 57/61ms 降到 54/58ms。用户已确认实际 `data.json` 小于 1MB，库在本地磁盘，因此本轮不能把这项改动写成解决用户约 4 秒问题。T2 的结论是异步初始化移出面板窗口的附带加固，用户 Windows 小配置约 4 秒的真实原因仍待分段诊断。本轮不做 bundle 或顶层求值优化。
 
-G4 代码静态自检已在本记录的合规边界核对中完成，真机相关的设置控件隐藏、真实键入、真实拉取和弱提醒跳转仍以 G3 结果为准。G5/G6 按本轮边界不执行。
+G3 使用市场版自己的构建产物，两个真实账号用例由 t18 按租约串行执行，之后已归还账号租约：
+
+- `run-market-settings-input-pull-screenshot.js --display=112` 通过。
+  - Obsidian 1.13.4，输入控件 18 个。
+  - VIP 无 key 时隐藏为 true。
+  - base 审计 `items=32 controls=38 textProbed=12 failures=0`。
+  - expanded 审计 `items=52 controls=69 textProbed=25 failures=0`。
+  - API key 真实键入后配置值匹配，真实 seed 文章拉取成功并落盘，seed 已清理。
+  - `pass=true`，`cleanupVerified=true`。
+- `run-market-update-reminder-screenshot.js --display=111` 通过。
+  - 提醒文案为“发现新版本 3.2.18，点击前往第三方插件页升级”。
+  - 点击提醒行打开设置，激活 tab 为 `community-plugins`。
+  - 线上版本端点 HTTP 200，版本为 `3.2.18`。
+  - `artifactsUnchanged=true`，未下载或替换插件产物。
+- 人工查看截图通过。设置页、键入后的设置页、拉取后的文章页、弱提醒状态和点击后的 Community plugins 页面均可辨认且与断言一致。`settings-page-typed.png` 截取在密钥提交后的异步加载瞬间，画面暂时显示“加载中”和二维码占位破图标，随后脚本拉取成功，`after-pull.png` 已显示实际落盘文章。
+- 证据目录：
+  - `/home/work/gate/obsidian-plug/tests/real-obsidian/runs/market-wechat-note-helper-settings-input-pull-1797832984768/`
+  - `/home/work/gate/obsidian-plug/tests/real-obsidian/runs/market-wechat-note-helper-update-reminder-1797833028457/`
+
+G4 代码静态自检已在本记录的合规边界核对中完成，G3 已补齐设置控件隐藏、真实键入、真实拉取、截图人工复核和弱提醒跳转。G5/G6 按本轮边界不执行。
