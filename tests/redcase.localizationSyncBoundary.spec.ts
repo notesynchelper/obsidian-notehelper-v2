@@ -301,9 +301,12 @@ async function renameHandler(plugin: any) {
   plugin.loadEssentialSettings = jest.fn()
   plugin.registerCoreComponents = jest.fn()
   plugin.registerEvent = jest.fn()
-  plugin.app.workspace = { onLayoutReady: jest.fn() }
+  plugin.app.workspace = {
+    onLayoutReady: jest.fn((callback: () => void) => { callback() }),
+  }
   plugin.app.vault.on = jest.fn((event, callback) => { if (event === 'rename') handler = callback; return {} })
   await plugin.onload()
+  await flush()
   expect(handler).toBeDefined()
   return handler!
 }

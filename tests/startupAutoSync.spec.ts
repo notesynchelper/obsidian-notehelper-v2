@@ -13,11 +13,17 @@ const legacy = { apiKey: 'local', syncOnStart: true, frequency: 60, customQueryN
 const tick = (ms = 0) => jest.advanceTimersByTimeAsync(ms)
 
 function setup(data: unknown = legacy, ready = true) {
-  let layout: (() => void) | undefined
+  let layoutReady = ready
+  const layouts: (() => void)[] = []
   const registered: number[] = []
   const plugin = Object.assign(Object.create(OmnivorePlugin.prototype), {
     app: {
-      workspace: { onLayoutReady: (callback: () => void) => { if (ready) callback(); else layout = callback } },
+      workspace: {
+        onLayoutReady: (callback: () => void) => {
+          if (layoutReady) callback()
+          else layouts.push(callback)
+        },
+      },
       vault: { on: jest.fn(), configDir: '.obsidian', adapter: { exists: async () => true, read: async () => JSON.stringify([{ timestamp: 'now', settings: legacy }]) } },
     },
     manifest: { version: 'test' }, pendingLocalizationFiles: new Set(),
@@ -28,7 +34,13 @@ function setup(data: unknown = legacy, ready = true) {
     fetchOmnivore: jest.fn(async () => {}),
   })
   return {
-    plugin, registered, layoutReady: () => layout!(),
+    plugin,
+    registered,
+    layoutReady: () => {
+      layoutReady = true
+      const pending = layouts.splice(0)
+      pending.forEach(callback => callback())
+    },
     unload: () => { plugin.onunload(); registered.forEach(id => window.clearInterval(id)) },
   }
 }
@@ -72,9 +84,11 @@ test('slow layout, large valid data, current-device override, minimum interval a
   const { plugin, layoutReady } = setup(data, false)
   plugin.onload()
   await tick(125000)
+  expect(plugin.loadData).not.toHaveBeenCalled()
   expect(plugin.fetchOmnivore).not.toHaveBeenCalled()
-  expect(plugin.settings).toMatchObject(data)
   layoutReady()
+  await tick()
+  expect(plugin.settings).toMatchObject(data)
   await tick(60000)
   expect(plugin.fetchOmnivore).toHaveBeenCalledTimes(2)
   plugin.setEffectiveAutoSync({ frequency: 90 })

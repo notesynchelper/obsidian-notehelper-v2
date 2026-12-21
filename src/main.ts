@@ -223,11 +223,15 @@ export default class OmnivorePlugin extends Plugin {
   }
 
   onload(): void {
-    // Obsidian 串行等待插件 onload。立即开始读配置，但不要让慢盘阻塞后续插件和布局。
-    // 命令、菜单、设置页和自动同步都在同一份配置读取/恢复完成后才开放。
-    void this.initializePlugin().catch(error => {
-      logError('笔记同步助手初始化失败:', error)
-      if (!this.disposed) new Notice('笔记同步助手初始化失败，请检查配置后重新启用插件。')
+    // 只在布局完成后开始读配置。Obsidian 的 enablePlugin 会等待 onload 返回，
+    // 而 loadData 后的 JSON.parse 可能抢在 loadCSS 的回调前占住主线程。
+    // 配置就绪后才注册命令、菜单、设置页和自动同步，保持它们之间的原有顺序。
+    this.app.workspace.onLayoutReady(() => {
+      if (this.disposed) return
+      void this.initializePlugin().catch(error => {
+        logError('笔记同步助手初始化失败:', error)
+        if (!this.disposed) new Notice('笔记同步助手初始化失败，请检查配置后重新启用插件。')
+      })
     })
   }
 
